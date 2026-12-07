@@ -1,0 +1,26 @@
+# Proxy do Kong so recebe trafego do router do OpenShift (e do proprio namespace).
+# Necessaria porque trusted_ips cobre a rede do cluster inteira: sem ela, qualquer
+# pod de outro namespace poderia mandar um x-client-cert forjado e o
+# header-cert-auth confiaria (ver docs/SEGURANCA-JWK-MTLS.md).
+# Cabe no papel "admin" do namespace (nao exige cluster-admin).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kong-proxy-somente-router
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: kong-dp
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # router (IngressController) do OpenShift
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+        # kubelet (probes) e pods em host network
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+        # o proprio namespace (jobs de teste)
+        - podSelector: {}

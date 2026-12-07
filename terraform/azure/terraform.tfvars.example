@@ -1,0 +1,40 @@
+# Copie para terraform.tfvars (ignorado pelo git) SO se for mudar o perfil.
+# subscription_id/location/prefix ja vem do .env via scripts/01-azure-up.sh
+# (TF_VAR_*). Nao declare aqui: valor em tfvars tem precedencia sobre TF_VAR_*.
+# subscription_id = "00000000-0000-0000-0000-000000000000"
+# location        = "brazilsouth"
+
+# Descubra com: az aro get-versions --location brazilsouth -o table
+# (scripts/01-azure-up.sh preenche sozinho com a mais recente)
+# aro_version = "4.x.y"
+
+# ---------------------------------------------------------------------------
+# Perfil FUNCIONAL (padrao do variables.tf, nao precisa declarar):
+#   1 ARO (aro-a), 3 masters D8s_v5 + 3 workers D8s_v5
+#   quota 56 vCPU DSv5 (48 + 8 do bootstrap da instalacao), ~US$ 6/h (precos publicos brazilsouth, sem impostos)
+#
+# Perfil de CARGA / ATIVO-ATIVO: descomente o bloco abaixo.
+#   2 AROs, 3 masters D8s_v5 + 3 workers D16s_v5 cada
+#   quota 160 vCPU DSv5 (144 + 2x8 de bootstrap), ~US$ 18/h. No .env, volte o Kong para
+#   KONG_CPU=4, KONG_MEMORY=8Gi, KONG_MIN_REPLICAS=3, KONG_MAX_REPLICAS=9
+#   (ou o formato de partida da Kong para PRD, 8 vCPU / 16Gi x 3 pods; ver .env.example).
+#
+# O ARO nao pode ser desligado: cobra cheio enquanto existir. Destrua
+# (scripts/99-teardown.sh --sim) ao fim de cada dia de uso.
+# ---------------------------------------------------------------------------
+# clusters = {
+#   aro-a = {
+#     location       = "brazilsouth"
+#     vnet_cidr      = "10.10.0.0/16"
+#     master_subnet  = "10.10.0.0/23"
+#     worker_subnet  = "10.10.2.0/23"
+#     worker_vm_size = "Standard_D16s_v5"
+#   }
+#   aro-b = {
+#     location       = "brazilsouth"
+#     vnet_cidr      = "10.20.0.0/16"
+#     master_subnet  = "10.20.0.0/23"
+#     worker_subnet  = "10.20.2.0/23"
+#     worker_vm_size = "Standard_D16s_v5"
+#   }
+# }

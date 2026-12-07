@@ -1,0 +1,22 @@
+# API que recebe o token cifrado (JWE com um JWS dentro). x-brad-jwe liga o
+# jwe-decrypt antes da validacao do token.
+openapi: 3.0.3
+info:
+  title: cartoes-jwe
+  version: 1.0.0
+servers:
+  - url: http://echo:8080
+x-brad-seguranca: jwk
+x-brad-jwe: true
+x-brad-emissores: [https://idp-a.lab.bradesco]
+x-brad-organizacao: [bradesco-openapi]
+x-brad-scopes: [openapi.cartoes]
+paths:
+  /cartoes/{id}:
+    get:
+      operationId: consultar-cartao
+      x-brad-scopes: [cartoes.read]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ok }

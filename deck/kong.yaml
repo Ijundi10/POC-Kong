@@ -1,0 +1,421 @@
+_format_version: "3.0"
+
+# Configuracao do Gateway da pre-POC Bradesco. Aplicada no Control Plane do
+# Konnect com `deck gateway sync` (scripts/07-deck-sync.sh) -- o Konnect
+# distribui para os Data Planes dos DOIS AROs, que recebem exatamente a mesma
+# config (ativo-ativo, mesmo workload).
+#
+# Valores de ambiente entram por substituicao do decK: ${{ env "DECK_X" }}.
+# So variaveis com prefixo DECK_ sao lidas. O script de sync exporta todas a
+# partir do .env e dos outputs do Terraform. Booleans/numeros sao
+# substituidos como texto ANTES do parse do YAML, por isso ficam sem aspas.
+#
+# Mapa "policy do Axway -> plugin do Kong" e o racional de cada escolha:
+# docs/PLUGINS-POC.md.
+
+_info:
+  select_tags:
+    - pre-poc-bradesco
+
+plugins:
+  # Correlacao ponta a ponta (log do Kong <-> log do backend <-> Dynatrace).
+  - name: correlation-id
+    config:
+      header_name: X-Correlation-ID
+      generator: uuid#counter
+      echo_downstream: true
+
+  # Metricas do gateway em :8100/metrics (status listener do DataPlane).
+  # Coletadas pelo user workload monitoring do OpenShift (ServiceMonitor em
+  # openshift/observability/) e, no banco, pelo OneAgent/extensao Prometheus
+  # do Dynatrace. latency_metrics e bandwidth_metrics custam CPU: o cenario
+  # de carga "cadeia-completa" mede justamente esse custo.
+  - name: prometheus
+    config:
+      status_code_metrics: true
+      latency_metrics: true
+      bandwidth_metrics: true
+      upstream_health_metrics: true
+      per_consumer: true
+
+  # Tracing W3C para o collector OTel do cluster (ou direto para o endpoint
+  # OTLP do Dynatrace -- ver docs/OBSERVABILIDADE.md). Liga/desliga por
+  # DECK_OTEL_ENABLED para medir o custo no teste de carga.
+  - name: opentelemetry
+    enabled: ${{ env "DECK_OTEL_ENABLED" }}
+    config:
+      traces_endpoint: ${{ env "DECK_OTEL_TRACES_ENDPOINT" }}
+      resource_attributes:
+        service.name: kong-pre-poc
+      propagation:
+        default_format: w3c
+        extract:
+          - w3c
+          - b3
+        inject:
+          - preserve
+      queue:
+        max_batch_size: 200
+        max_coalescing_delay: 1
+
+  # Log estruturado em stdout (JSON por requisicao). E o insumo da analise de
+  # logs por IA (AIOps) que o Ariel citou: o OneAgent do Dynatrace coleta o
+  # stdout do pod sem plugin adicional. Desligavel para o teste de carga.
+  - name: file-log
+    enabled: ${{ env "DECK_ACCESS_LOG_ENABLED" }}
+    config:
+      path: /dev/stdout
+      reopen: false
+
+services:
+  # -------------------------------------------------------------------------
+  # IdP mock: expoe o /token pelo proprio Kong para JMeter/smoke tests
+  # pegarem token sem acesso direto ao namespace do backend.
+  # -------------------------------------------------------------------------
+  - name: mock-idp
+    url: ${{ env "DECK_IDP_URL" }}/token
+    routes:
+      - name: oauth-token
+        paths:
+          - /oauth/token
+        methods:
+          - POST
+        strip_path: true
+
+  # -------------------------------------------------------------------------
+  # Contas: leitura com JWT validado por JWKS + cota por cliente no Redis.
+  # -------------------------------------------------------------------------
+  - name: contas
+    url: ${{ env "DECK_BACKEND_URL" }}/contas
+    connect_timeout: 2000
+    read_timeout: 10000
+    write_timeout: 10000
+    retries: 1
+    routes:
+      - name: contas-leitura
+        paths:
+          - /contas
+        methods:
+          - GET
+        strip_path: true
+    plugins:
+      - name: openid-connect
+        config:
+          issuer: ${{ env "DECK_IDP_ISSUER" }}
+          cache_tokens_salt: ${{ env "DECK_OIDC_CACHE_SALT" }}
+          auth_methods:
+            - bearer
+          bearer_token_param_type:
+            - header
+          audience_required:
+            - kong-poc
+          scopes_required:
+            - contas.read
+          # client_id do token vira Consumer do Kong: e o que permite cota
+          # por aplicacao/parceiro (rate-limiting-advanced identifier=consumer)
+          consumer_claim:
+            - client_id
+          consumer_by:
+            - username
+          upstream_headers_claims:
+            - client_id
+          upstream_headers_names:
+            - x-client-id
+      - name: rate-limiting-advanced
+        config:
+          identifier: consumer
+          limit:
+            - ${{ env "DECK_RL_LIMIT_PER_MINUTE" }}
+          window_size:
+            - 60
+          window_type: sliding
+          # Contador compartilhado entre os 2 AROs: "cota comum" citada pelo
+          # Ivan. sync_rate=0 => sincrono (preciso, +1 ida ao Redis por req);
+          # >0 => assincrono a cada N s (rapido, tolera estouro curto).
+          # Padrao 0.2 (Kong: 0.1-0.5 s a ~10k RPS; 0 so para cota estrita).
+          # O teste de carga roda os dois para medir o custo.
+          strategy: redis
+          sync_rate: ${{ env "DECK_RL_SYNC_RATE" }}
+          namespace: pre-poc-contas
+          redis:
+            host: ${{ env "DECK_REDIS_HOST" }}
+            port: ${{ env "DECK_REDIS_PORT" }}
+            password: ${{ env "DECK_REDIS_PASSWORD" }}
+            ssl: ${{ env "DECK_REDIS_SSL" }}
+            ssl_verify: ${{ env "DECK_REDIS_SSL" }}
+            server_name: ${{ env "DECK_REDIS_HOST" }}
+            connect_timeout: 500
+            read_timeout: 500
+            send_timeout: 500
+
+  # -------------------------------------------------------------------------
+  # PIX: escrita com escopo especifico + validacao de contrato no gateway.
+  # -------------------------------------------------------------------------
+  - name: pix
+    # Sem /pix no url: a rota usa strip_path false, entao /pix/pagamentos ja
+    # chega inteiro ao backend (com /pix aqui viraria /pix/pix/pagamentos).
+    url: ${{ env "DECK_BACKEND_URL" }}
+    connect_timeout: 2000
+    read_timeout: 15000
+    write_timeout: 15000
+    retries: 0
+    routes:
+      - name: pix-pagamentos
+        paths:
+          - /pix/pagamentos
+        methods:
+          - POST
+        strip_path: false
+        path_handling: v1
+    plugins:
+      - name: openid-connect
+        config:
+          issuer: ${{ env "DECK_IDP_ISSUER" }}
+          cache_tokens_salt: ${{ env "DECK_OIDC_CACHE_SALT" }}
+          auth_methods:
+            - bearer
+          bearer_token_param_type:
+            - header
+          audience_required:
+            - kong-poc
+          scopes_required:
+            - pix.write
+          consumer_claim:
+            - client_id
+          consumer_by:
+            - username
+          upstream_headers_claims:
+            - client_id
+          upstream_headers_names:
+            - x-client-id
+      - name: request-size-limiting
+        config:
+          allowed_payload_size: 16
+          size_unit: kilobytes
+          require_content_length: false
+      - name: request-validator
+        config:
+          version: draft4
+          allowed_content_types:
+            - application/json
+          verbose_response: true
+          body_schema: '{"type":"object","required":["valor","chave_destino"],"additionalProperties":false,"properties":{"valor":{"type":"number","minimum":0.01,"maximum":1000000},"chave_destino":{"type":"string","minLength":1,"maxLength":77},"descricao":{"type":"string","maxLength":140}}}'
+      - name: request-transformer-advanced
+        config:
+          add:
+            headers:
+              - "x-canal:api-gateway-kong"
+      - name: response-transformer
+        config:
+          remove:
+            headers:
+              - X-Backend-Pod
+      - name: rate-limiting-advanced
+        config:
+          identifier: consumer
+          limit:
+            - ${{ env "DECK_RL_LIMIT_PER_MINUTE" }}
+          window_size:
+            - 60
+          window_type: sliding
+          strategy: redis
+          sync_rate: ${{ env "DECK_RL_SYNC_RATE" }}
+          namespace: pre-poc-pix
+          redis:
+            host: ${{ env "DECK_REDIS_HOST" }}
+            port: ${{ env "DECK_REDIS_PORT" }}
+            password: ${{ env "DECK_REDIS_PASSWORD" }}
+            ssl: ${{ env "DECK_REDIS_SSL" }}
+            ssl_verify: ${{ env "DECK_REDIS_SSL" }}
+            server_name: ${{ env "DECK_REDIS_HOST" }}
+            connect_timeout: 500
+            read_timeout: 500
+            send_timeout: 500
+
+  # -------------------------------------------------------------------------
+  # Cotacoes: publica, so com spike arrest local. Sem cache: o proxy-cache em
+  # memoria e por pod e nao serve ao banco; se o banco pedir cache, o plugin e
+  # o proxy-cache-advanced com o Redis (aguardando a lista de policies).
+  # -------------------------------------------------------------------------
+  - name: cotacoes
+    url: ${{ env "DECK_BACKEND_URL" }}/cotacoes
+    routes:
+      - name: cotacoes
+        paths:
+          - /cotacoes
+        methods:
+          - GET
+        strip_path: true
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 600
+          policy: local
+          limit_by: ip
+
+  # -------------------------------------------------------------------------
+  # Parceiro legado: API key estatica (muito comum em policies herdadas do
+  # Axway). Cota local (sem Redis) para comparar com a cota compartilhada.
+  # -------------------------------------------------------------------------
+  - name: legado
+    url: ${{ env "DECK_BACKEND_URL" }}/contas
+    routes:
+      - name: legado-contas
+        paths:
+          - /legado/contas
+        methods:
+          - GET
+        strip_path: true
+    plugins:
+      - name: key-auth
+        config:
+          key_names:
+            - apikey
+          hide_credentials: true
+      - name: rate-limiting
+        config:
+          minute: 120
+          policy: local
+
+  # -------------------------------------------------------------------------
+  # Rotas de PERFORMANCE: mesmo backend (/perf/echo, sem latencia), cadeias
+  # de plugins diferentes. A diferenca de RPS entre elas e o custo real das
+  # policies -- e o numero que calibra o "TPS por pod" da planilha de sizing.
+  # -------------------------------------------------------------------------
+  - name: perf-echo
+    url: ${{ env "DECK_BACKEND_URL" }}/perf/echo
+    connect_timeout: 2000
+    read_timeout: 5000
+    routes:
+      - name: perf-sem-plugins
+        paths:
+          - /perf/sem-plugins
+        strip_path: true
+      - name: perf-auth
+        paths:
+          - /perf/auth
+        strip_path: true
+        plugins:
+          - name: openid-connect
+            config:
+              issuer: ${{ env "DECK_IDP_ISSUER" }}
+              cache_tokens_salt: ${{ env "DECK_OIDC_CACHE_SALT" }}
+              auth_methods:
+                - bearer
+              bearer_token_param_type:
+                - header
+              consumer_claim:
+                - client_id
+              consumer_by:
+                - username
+      - name: perf-cadeia-completa
+        paths:
+          - /perf/completo
+        strip_path: true
+        plugins:
+          - name: openid-connect
+            config:
+              issuer: ${{ env "DECK_IDP_ISSUER" }}
+              cache_tokens_salt: ${{ env "DECK_OIDC_CACHE_SALT" }}
+              auth_methods:
+                - bearer
+              bearer_token_param_type:
+                - header
+              audience_required:
+                - kong-poc
+              consumer_claim:
+                - client_id
+              consumer_by:
+                - username
+          - name: rate-limiting-advanced
+            config:
+              identifier: consumer
+              # Limite alto de proposito: aqui o objetivo e medir o custo da
+              # ida ao Redis, nao barrar o JMeter.
+              limit:
+                - 100000000
+              window_size:
+                - 60
+              window_type: sliding
+              strategy: redis
+              sync_rate: ${{ env "DECK_RL_SYNC_RATE" }}
+              namespace: pre-poc-perf
+              redis:
+                host: ${{ env "DECK_REDIS_HOST" }}
+                port: ${{ env "DECK_REDIS_PORT" }}
+                password: ${{ env "DECK_REDIS_PASSWORD" }}
+                ssl: ${{ env "DECK_REDIS_SSL" }}
+                ssl_verify: ${{ env "DECK_REDIS_SSL" }}
+                server_name: ${{ env "DECK_REDIS_HOST" }}
+                connect_timeout: 500
+                read_timeout: 500
+                send_timeout: 500
+          - name: request-transformer-advanced
+            config:
+              add:
+                headers:
+                  - "x-canal:api-gateway-kong"
+
+  - name: perf-payload
+    url: ${{ env "DECK_BACKEND_URL" }}/perf/payload
+    routes:
+      - name: perf-payload
+        paths:
+          - /perf/payload
+        strip_path: true
+        plugins:
+          - name: openid-connect
+            config:
+              issuer: ${{ env "DECK_IDP_ISSUER" }}
+              cache_tokens_salt: ${{ env "DECK_OIDC_CACHE_SALT" }}
+              auth_methods:
+                - bearer
+              bearer_token_param_type:
+                - header
+              consumer_claim:
+                - client_id
+              consumer_by:
+                - username
+
+  # Health publico: alvo do probe do Traffic Manager (terraform/global-lb) e
+  # do smoke test de cada cluster. Responde qual ARO/pod atendeu.
+  - name: health
+    url: ${{ env "DECK_BACKEND_URL" }}/health
+    routes:
+      - name: health
+        paths:
+          - /health
+        methods:
+          - GET
+        strip_path: true
+
+# Consumers = aplicacoes clientes. O username tem que bater com o claim
+# client_id emitido pelo IdP (services/mock-idp, variavel CLIENTS).
+consumers:
+  - username: app-mobile
+    custom_id: app-mobile
+  - username: parceiro-x
+    custom_id: parceiro-x
+    # Cota baixa so para o parceiro-x: e o caso de demonstracao do 429
+    # compartilhado entre os 2 AROs (scripts/08-smoke-tests.sh).
+    plugins:
+      - name: rate-limiting-advanced
+        config:
+          limit:
+            - 30
+          window_size:
+            - 60
+          window_type: sliding
+          strategy: redis
+          sync_rate: 0
+          namespace: pre-poc-parceiro-x
+          redis:
+            host: ${{ env "DECK_REDIS_HOST" }}
+            port: ${{ env "DECK_REDIS_PORT" }}
+            password: ${{ env "DECK_REDIS_PASSWORD" }}
+            ssl: ${{ env "DECK_REDIS_SSL" }}
+            ssl_verify: ${{ env "DECK_REDIS_SSL" }}
+            server_name: ${{ env "DECK_REDIS_HOST" }}
+  - username: parceiro-legado
+    keyauth_credentials:
+      - key: ${{ env "DECK_PARCEIRO_LEGADO_APIKEY" }}

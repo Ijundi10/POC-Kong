@@ -1,0 +1,75 @@
+openapi: 3.0.3
+info:
+  title: Backend POC Kong (mock)
+  version: 1.0.0
+  description: >
+    Contrato do backend ficticio da pre-POC. Serve de base para o plugin
+    request-validator (corpo do PIX) e para o catalogo/Dev Portal se o banco
+    quiser avaliar.
+servers:
+  - url: https://kong-proxy.example/
+paths:
+  /contas/{conta}/saldo:
+    get:
+      summary: Consulta saldo
+      security: [{ bearer: [contas.read] }]
+      parameters:
+        - { name: conta, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Saldo, content: { application/json: { schema: { $ref: '#/components/schemas/Saldo' } } } }
+        '401': { description: Token ausente ou invalido }
+        '429': { description: Cota excedida (rate-limiting-advanced, contador no Redis) }
+  /contas/{conta}/extrato:
+    get:
+      summary: Extrato paginado
+      security: [{ bearer: [contas.read] }]
+      parameters:
+        - { name: conta, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 20 } }
+      responses:
+        '200': { description: Extrato }
+  /pix/pagamentos:
+    post:
+      summary: Inicia pagamento PIX
+      security: [{ bearer: [pix.write] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PixPagamento' }
+      responses:
+        '201': { description: Aceito }
+        '400': { description: Corpo fora do contrato (barrado no Kong) }
+        '403': { description: Token sem escopo pix.write }
+  /cotacoes/{moeda}:
+    get:
+      summary: Cotacao (publica, com spike arrest local no Kong)
+      parameters:
+        - { name: moeda, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z]{3}$' } }
+      responses:
+        '200': { description: Cotacao }
+components:
+  securitySchemes:
+    bearer:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: /oauth/token
+          scopes:
+            contas.read: Leitura de contas
+            pix.write: Inicio de pagamentos PIX
+  schemas:
+    Saldo:
+      type: object
+      properties:
+        conta: { type: string }
+        saldo: { type: number }
+        moeda: { type: string }
+    PixPagamento:
+      type: object
+      required: [valor, chave_destino]
+      additionalProperties: false
+      properties:
+        valor: { type: number, minimum: 0.01, maximum: 1000000 }
+        chave_destino: { type: string, minLength: 1, maxLength: 77 }
+        descricao: { type: string, maxLength: 140 }

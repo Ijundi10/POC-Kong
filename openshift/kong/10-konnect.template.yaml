@@ -1,0 +1,61 @@
+# Ligacao do operator com o Konnect.
+#
+# 1) KonnectAPIAuthConfiguration: credencial que o operator usa na API do
+#    Konnect. Aqui e o token de uma SYSTEM ACCOUNT com role Admin so neste
+#    control plane (terraform/konnect), nao um PAT pessoal.
+# 2) KonnectGatewayControlPlane em modo Mirror: referencia o CP que o
+#    Terraform JA criou, sem o operator tentar criar/gerenciar outro. Assim o
+#    ciclo de vida do CP fica no Terraform e a config do Gateway no decK
+#    (APIOps), e o operator cuida so do Data Plane.
+# 3) KonnectExtension: o que o DataPlane referencia. Certificado em modo
+#    Manual (o mesmo cert registrado pelo Terraform, Secret criado pelo
+#    script) -- o operator nao precisa gerar/registrar certificado.
+#
+# As apiVersions mudam entre versoes do operator. Confira no cluster:
+#   oc api-resources --api-group=konnect.konghq.com
+#   oc explain konnectgatewaycontrolplane.spec.mirror
+apiVersion: konnect.konghq.com/v1alpha1
+kind: KonnectAPIAuthConfiguration
+metadata:
+  name: konnect-auth
+  namespace: bradesco-poc-kong
+spec:
+  type: token
+  token: __KONNECT_OPERATOR_TOKEN__
+  serverURL: __KONNECT_REGION__.api.konghq.com
+---
+apiVersion: konnect.konghq.com/v1alpha2
+kind: KonnectGatewayControlPlane
+metadata:
+  name: bradesco-pre-poc
+  namespace: bradesco-poc-kong
+spec:
+  source: Mirror
+  mirror:
+    konnect:
+      id: __KONNECT_CP_ID__
+  konnect:
+    authRef:
+      name: konnect-auth
+---
+apiVersion: konnect.konghq.com/v1alpha2
+kind: KonnectExtension
+metadata:
+  name: konnect-bradesco
+  namespace: bradesco-poc-kong
+spec:
+  konnect:
+    controlPlane:
+      ref:
+        type: konnectNamespacedRef
+        konnectNamespacedRef:
+          name: bradesco-pre-poc
+    dataPlane:
+      labels:
+        cluster: __CLUSTER_KEY__
+        ambiente: pre-poc
+  clientAuth:
+    certificateSecret:
+      provisioning: Manual
+      secretRef:
+        name: konnect-client-tls

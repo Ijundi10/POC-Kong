@@ -1,0 +1,184 @@
+# Backend de teste + IdP mock, no MESMO cluster do Kong (cenario descrito
+# pelo Ivan: "na POC a gente sempre fica no mesmo cluster", cada ARO com sua
+# replica do workload). Imagens vindas do registry interno (ACR = JFrog).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bradesco-poc-backend
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-backend
+  namespace: bradesco-poc-backend
+  labels:
+    app: mock-backend
+spec:
+  replicas: __BACKEND_REPLICAS__
+  selector:
+    matchLabels:
+      app: mock-backend
+  template:
+    metadata:
+      labels:
+        app: mock-backend
+    spec:
+      imagePullSecrets:
+        - name: registry-pull
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: mock-backend
+      containers:
+        - name: mock-backend
+          image: __REGISTRY__/pre-poc/mock-backend:__MOCK_TAG__
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: CLUSTER_NAME
+              value: __CLUSTER_KEY__
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # 2 workers por pod = 2 vCPU de limit. Escale por replicas, nao
+            # por WORKERS (os.cpus() enxerga os cores do node).
+            - name: WORKERS
+              value: "2"
+            - name: LATENCY_MS
+              value: "__BACKEND_LATENCY_MS__"
+            - name: LATENCY_JITTER_MS
+              value: "10"
+            - name: PAYLOAD_KB
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "1"
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-backend
+  namespace: bradesco-poc-backend
+spec:
+  selector:
+    app: mock-backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mock-backend
+  namespace: bradesco-poc-backend
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mock-backend
+  minReplicas: __BACKEND_REPLICAS__
+  maxReplicas: 12
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-idp
+  namespace: bradesco-poc-backend
+  labels:
+    app: mock-idp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mock-idp
+  template:
+    metadata:
+      labels:
+        app: mock-idp
+    spec:
+      imagePullSecrets:
+        - name: registry-pull
+      containers:
+        - name: mock-idp
+          image: __REGISTRY__/pre-poc/mock-idp:__MOCK_TAG__
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Mesmo issuer nos dois AROs (nome DNS interno igual nos dois
+            # clusters) -- token de um cluster vale no outro.
+            - name: ISSUER
+              value: http://mock-idp.bradesco-poc-backend.svc.cluster.local:8080
+            - name: AUDIENCE
+              value: kong-poc
+            - name: CLIENTS
+              valueFrom:
+                secretKeyRef:
+                  name: mock-idp
+                  key: clients
+            - name: SIGNING_KEY_FILE
+              value: /etc/mock-idp/signing.key
+          volumeMounts:
+            - name: signing-key
+              mountPath: /etc/mock-idp
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: signing-key
+          secret:
+            secretName: mock-idp
+            items:
+              - key: signing.key
+                path: signing.key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-idp
+  namespace: bradesco-poc-backend
+spec:
+  selector:
+    app: mock-idp
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

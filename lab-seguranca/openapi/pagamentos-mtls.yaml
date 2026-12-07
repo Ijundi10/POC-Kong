@@ -1,0 +1,27 @@
+# API no modelo mTLS: TLS do parceiro terminado no Application Gateway, que
+# repassa o certificado no header x-client-cert; o token traz cnf.x5t#S256.
+openapi: 3.0.3
+info:
+  title: pagamentos-mtls
+  version: 1.0.0
+servers:
+  - url: http://echo:8080
+x-brad-seguranca: mtls
+x-brad-emissores: [https://idp-a.lab.bradesco]
+x-brad-organizacao: [bradesco-openapi]
+x-brad-scopes: [openapi.pagamentos]
+paths:
+  /pagamentos:
+    post:
+      operationId: criar-pagamento
+      x-brad-scopes: [pagamentos.write]
+      responses:
+        "200": { description: ok }
+  /pagamentos/{id}:
+    get:
+      operationId: consultar-pagamento
+      x-brad-scopes: [pagamentos.read]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ok }

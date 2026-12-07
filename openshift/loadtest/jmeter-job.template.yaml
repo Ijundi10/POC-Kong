@@ -1,0 +1,65 @@
+# JMeter rodando DENTRO do cluster, em N pods paralelos (cada pod e um
+# gerador independente; somar os RPS no fim). Gerar 10k RPS a partir de um
+# notebook nao e viavel -- o gerador vira o gargalo antes do Kong.
+# Renderizado e aplicado por scripts/09-load-test.sh.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: jmeter-__SCENARIO__
+  namespace: bradesco-poc-loadtest
+  labels:
+    app: jmeter
+    scenario: __SCENARIO__
+spec:
+  parallelism: __JMETER_PODS__
+  completions: __JMETER_PODS__
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: jmeter
+        scenario: __SCENARIO__
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: jmeter
+          image: alpine/jmeter:5.6.3
+          env:
+            - name: JVM_ARGS
+              value: "-Xms1g -Xmx2g"
+          args:
+            - -n
+            - -t
+            - /plan/kong-poc.jmx
+            - -l
+            - /tmp/result.jtl
+            - -Jhost=__TARGET_HOST__
+            - -Jport=__TARGET_PORT__
+            - -Jprotocol=__TARGET_PROTOCOL__
+            - '-Jpath=__JMETER_PATH__'
+            - -Jmethod=__METHOD__
+            - '-Jbody=__BODY__'
+            - -Jexpect=__EXPECT__
+            - -Jthreads=__THREADS__
+            - -Jrampup=__RAMPUP__
+            - -Jduration=__DURATION__
+            - -Jscenario=__SCENARIO__
+            - -Jtoken=__TOKEN__
+            - -Jsummariser.interval=10
+            - -Jhttpclient4.validate_after_inactivity=2000
+            - -Jhttps.default.protocol=TLSv1.3
+          volumeMounts:
+            - name: plan
+              mountPath: /plan
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+      volumes:
+        - name: plan
+          configMap:
+            name: jmeter-plan

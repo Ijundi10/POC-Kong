@@ -1,0 +1,31 @@
+# Segredos e material gerado -- NUNCA versionar
+.env
+.env.*
+!.env.example
+certs/*
+!certs/.gitkeep
+*.pem
+*.key
+.kube/
+.scan/
+.sbom/
+
+# Terraform
+**/.terraform/
+**/.terraform.lock.hcl
+**/terraform.tfstate
+**/terraform.tfstate.*
+**/terraform.tfvars
+**/crash.log
+
+# Resultados de carga
+*.jtl
+jmeter/report/
+
+# SO / ferramentas
+.DS_Store
+.claude/
+node_modules/
+
+# Laboratorio de seguranca: chaves, PKI e configs geradas
+lab-seguranca/.lab/

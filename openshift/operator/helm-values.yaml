@@ -1,0 +1,27 @@
+# Valores do chart kong/kong-operator (caminho alternativo ao OLM, e o
+# documentado pela Kong). Uso:
+#   helm repo add kong https://charts.konghq.com && helm repo update
+#   helm upgrade --install kong-operator kong/kong-operator -n kong-system \
+#     --create-namespace -f openshift/operator/helm-values.yaml
+#
+# No banco, a imagem do operator TAMBEM precisa passar pelo JFrog -- sao
+# 2 imagens para aprovar (operator + gateway), nao 1.
+env:
+  # Liga os controllers de Konnect (KonnectExtension, KonnectGatewayControlPlane...)
+  ENABLE_CONTROLLER_KONNECT: "true"
+
+# O chart (kong-operator 1.4.x / KO 2.3.x) instala por padrao os CRDs do
+# Gateway API (canal standard v1.6.x). No OpenShift 4.19+ esses CRDs sao da
+# PLATAFORMA (cluster-ingress-operator) e ha ValidatingAdmissionPolicy que
+# bloqueia sobrescrever -- a instalacao falha ou degrada o ingress do
+# cluster. A POC nao usa Gateway API (DataPlane + Konnect + decK), entao:
+gwapi-standard-crds:
+  enabled: false
+gwapi-experimental-crds:
+  enabled: false
+# Descomente para puxar a imagem do operator do registry interno (ACR/JFrog):
+# image:
+#   repository: <registry>/kong/kong-operator
+#   tag: "<versao>"
+# imagePullSecrets:
+#   - name: registry-pull

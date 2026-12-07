@@ -1,0 +1,42 @@
+# Backend de eco do laboratorio (tools/lab.mjs echo): devolve metodo, headers e
+# hash do body, para conferir o que o Kong entrega ao backend. O nome do
+# Service (echo) e o host usado nas specs OpenAPI (http://echo:8080).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo
+  labels: { app: echo }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: echo }
+  template:
+    metadata:
+      labels: { app: echo }
+    spec:
+      imagePullSecrets: [{ name: registry-pull }]
+      containers:
+        - name: echo
+          image: __ACR_LOGIN_SERVER__/library/node:__NODE_TAG__
+          command: [node, /app/lab.mjs, echo]
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          volumeMounts: [{ name: app, mountPath: /app }]
+      volumes:
+        - name: app
+          configMap: { name: lab-tools }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo
+spec:
+  selector: { app: echo }
+  ports: [{ port: 8080, targetPort: 8080 }]

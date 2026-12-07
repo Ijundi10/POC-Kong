@@ -1,0 +1,18 @@
+# Exposicao ALTERNATIVA pelo router do OpenShift (HAProxy), passthrough TLS
+# ate o Kong. Provavelmente e o padrao do banco para trafego de entrada.
+# Aplique quando quiser comparar no JMeter: LoadBalancer direto vs Route --
+# a diferenca e o custo do salto pelo router (CPU dos ingress pods + latencia).
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: kong-proxy
+  namespace: bradesco-poc-kong
+spec:
+  to:
+    kind: Service
+    name: kong-proxy
+  port:
+    targetPort: https
+  tls:
+    termination: passthrough
+    insecureEdgeTerminationPolicy: Redirect

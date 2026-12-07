@@ -1,0 +1,36 @@
+# Instalacao do Kong Operator via OperatorHub/OLM -- o caminho "OpenShift
+# nativo" que o time de plataforma do banco tende a preferir (aprovacao de
+# InstallPlan, upgrades pelo console).
+#
+# Pre-requisito: catalogo certified-operators acessivel (ARO com pull secret
+# da Red Hat). Descubra o nome do pacote e os canais ANTES de aplicar:
+#   oc get packagemanifests -n openshift-marketplace | grep -i kong
+#   oc describe packagemanifest <pacote> -n openshift-marketplace | grep -A3 Channels
+# scripts/04-install-operator.sh faz essa descoberta e renderiza este arquivo.
+#
+# installPlanApproval Manual: espelha a governanca do banco (nada muda sem
+# aprovacao) -- aprovar com: oc patch installplan <nome> -n kong-system \
+#   --type merge -p '{"spec":{"approved":true}}'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kong-system
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kong-operator
+  namespace: kong-system
+spec: {}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: kong-operator
+  namespace: kong-system
+spec:
+  name: __OLM_PACKAGE__
+  channel: __OLM_CHANNEL__
+  source: certified-operators
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Manual

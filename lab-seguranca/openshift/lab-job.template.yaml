@@ -1,0 +1,41 @@
+# Roda tools/lab.mjs dentro do cluster (bateria completa ou header forjado).
+# Chaves e PKI do laboratorio entram por Secret (lab-pki, lab-keys).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      imagePullSecrets: [{ name: registry-pull }]
+      containers:
+        - name: lab
+          image: __ACR_LOGIN_SERVER__/library/node:__NODE_TAG__
+          command: [node, /app/lab.mjs, __LAB_CMD__]
+          env:
+            - { name: KONG_URL, value: "__KONG_URL__" }
+            - { name: LAB_DIR, value: /lab }
+            - { name: CERT_HEADER_FORMAT, value: "__CERT_HEADER_FORMAT__" }
+            - { name: SPOOF_EXPECT, value: "__SPOOF_EXPECT__" }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          volumeMounts:
+            - { name: app, mountPath: /app }
+            - { name: pki, mountPath: /lab/pki }
+            - { name: keys, mountPath: /lab/keys }
+      volumes:
+        - name: app
+          configMap: { name: lab-tools }
+        - name: pki
+          secret: { secretName: lab-pki }
+        - name: keys
+          secret: { secretName: lab-keys }

@@ -1,0 +1,200 @@
+{
+  "info": {
+    "name": "Kong pre-POC Bradesco",
+    "description": "Testes do gateway da pre-POC (ARO + Konnect). Mesmo roteiro do scripts/08-smoke-tests.sh.\n\nComo usar:\n1. Ajuste a variavel baseUrl da collection para o IP do proxy (KONG_PROXY_IP_<CLUSTER> no .env). O IP muda a cada vez que o ambiente e recriado.\n2. Rode primeiro a pasta 0. Token: os tokens ficam nas variaveis token e tokenParceiro.\n3. O certificado do Kong e autoassinado: as requisicoes ja vem com a verificacao SSL desligada.\n4. Cota compartilhada: rode a pasta 5 no Collection Runner com 35 iteracoes. Ate a 30a vem 200, depois 429 (janela deslizante de 60 s).\n\nClients e API key sao os valores padrao dos mocks (nao sao credenciais reais).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://20.226.239.58" },
+    { "key": "clientId", "value": "app-mobile" },
+    { "key": "clientSecret", "value": "app-mobile-secret" },
+    { "key": "parceiroId", "value": "parceiro-x" },
+    { "key": "parceiroSecret", "value": "parceiro-x-secret" },
+    { "key": "apikey", "value": "troque-esta-chave" },
+    { "key": "token", "value": "" },
+    { "key": "tokenParceiro", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "0. Token",
+      "item": [
+        {
+          "name": "Token app-mobile (contas.read pix.write)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 e access_token', () => {",
+            "  pm.response.to.have.status(200);",
+            "  const t = pm.response.json().access_token;",
+            "  pm.expect(t).to.be.a('string');",
+            "  pm.collectionVariables.set('token', t);",
+            "});"
+          ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "POST",
+            "auth": { "type": "basic", "basic": [
+              { "key": "username", "value": "{{clientId}}", "type": "string" },
+              { "key": "password", "value": "{{clientSecret}}", "type": "string" }
+            ] },
+            "header": [],
+            "body": { "mode": "urlencoded", "urlencoded": [ { "key": "grant_type", "value": "client_credentials" } ] },
+            "url": "{{baseUrl}}/oauth/token"
+          }
+        },
+        {
+          "name": "Token parceiro-x (contas.read, cota 30/min)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 e access_token', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.collectionVariables.set('tokenParceiro', pm.response.json().access_token);",
+            "});"
+          ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "POST",
+            "auth": { "type": "basic", "basic": [
+              { "key": "username", "value": "{{parceiroId}}", "type": "string" },
+              { "key": "password", "value": "{{parceiroSecret}}", "type": "string" }
+            ] },
+            "header": [],
+            "body": { "mode": "urlencoded", "urlencoded": [ { "key": "grant_type", "value": "client_credentials" } ] },
+            "url": "{{baseUrl}}/oauth/token"
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Contas (OIDC/JWKS)",
+      "item": [
+        {
+          "name": "Saldo com token -> 200",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200', () => pm.response.to.have.status(200));",
+            "pm.test('correlation-id devolvido', () => pm.response.to.have.header('X-Correlation-ID'));"
+          ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "GET",
+            "header": [ { "key": "Authorization", "value": "Bearer {{token}}" } ],
+            "url": "{{baseUrl}}/contas/123/saldo"
+          }
+        },
+        {
+          "name": "Saldo sem token -> 401",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('401', () => pm.response.to.have.status(401));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/contas/123/saldo" }
+        },
+        {
+          "name": "Saldo com token adulterado -> 401",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('401', () => pm.response.to.have.status(401));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "GET",
+            "header": [ { "key": "Authorization", "value": "Bearer {{token}}x" } ],
+            "url": "{{baseUrl}}/contas/123/saldo"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Pix (escopo + contrato)",
+      "item": [
+        {
+          "name": "Pagamento valido -> 201",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('201', () => pm.response.to.have.status(201));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"valor\": 10.5,\n  \"chave_destino\": \"x@y.com\"\n}" },
+            "url": "{{baseUrl}}/pix/pagamentos"
+          }
+        },
+        {
+          "name": "Fora do contrato -> 400 (no Kong)",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('400', () => pm.response.to.have.status(400));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"valor\": \"dez\",\n  \"campo_extra\": 1\n}" },
+            "url": "{{baseUrl}}/pix/pagamentos"
+          }
+        },
+        {
+          "name": "Sem escopo pix.write (parceiro-x) -> 403",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('403', () => pm.response.to.have.status(403));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{tokenParceiro}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"valor\": 1,\n  \"chave_destino\": \"a\"\n}" },
+            "url": "{{baseUrl}}/pix/pagamentos"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Legado (API key)",
+      "item": [
+        {
+          "name": "Com API key -> 200",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('200', () => pm.response.to.have.status(200));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "GET",
+            "header": [ { "key": "apikey", "value": "{{apikey}}" } ],
+            "url": "{{baseUrl}}/legado/contas/9/saldo"
+          }
+        },
+        {
+          "name": "Sem API key -> 401",
+          "event": [{ "listen": "test", "script": { "exec": [ "pm.test('401', () => pm.response.to.have.status(401));" ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/legado/contas/9/saldo" }
+        }
+      ]
+    },
+    {
+      "name": "4. Health",
+      "item": [
+        {
+          "name": "Health (cluster que respondeu)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200', () => pm.response.to.have.status(200));",
+            "console.log('X-Backend-Cluster:', pm.response.headers.get('X-Backend-Cluster'));"
+          ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/health" }
+        }
+      ]
+    },
+    {
+      "name": "5. Cota compartilhada (Runner, 35 iteracoes)",
+      "item": [
+        {
+          "name": "Saldo parceiro-x (200 ate a 30a, depois 429)",
+          "event": [{ "listen": "test", "script": { "exec": [
+            "pm.test('200 ou 429', () => pm.expect([200, 429]).to.include(pm.response.code));",
+            "console.log('status', pm.response.code, 'RateLimit-Remaining:', pm.response.headers.get('RateLimit-Remaining'));"
+          ] } }],
+          "protocolProfileBehavior": { "strictSSL": false },
+          "request": {
+            "method": "GET",
+            "header": [ { "key": "Authorization", "value": "Bearer {{tokenParceiro}}" } ],
+            "url": "{{baseUrl}}/contas/1/saldo"
+          }
+        }
+      ]
+    }
+  ]
+}

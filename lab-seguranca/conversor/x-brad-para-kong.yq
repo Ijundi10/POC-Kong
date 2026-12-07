@@ -1,0 +1,46 @@
+# Converte as tags x-brad-* (padrao Axway) em extensoes x-kong-plugin-* que o
+# "deck file openapi2kong" entende. Roda na esteira, antes do openapi2kong:
+#   CA_ID=<uuid> CERT_HEADER_FORMAT=base64_encoded|url_encoded \
+#     yq --from-file conversor/x-brad-para-kong.yq openapi/contas-jwk.yaml
+# CERT_HEADER_FORMAT: como o balanceador entrega o certificado em x-client-cert.
+#
+#   x-brad-scopes (raiz)        -> escopos exigidos em todas as operacoes
+#   x-brad-scopes (operacao)    -> somados aos da API naquela rota
+#   x-brad-organizacao          -> claim org com valores permitidos
+#   x-brad-emissores            -> emissores (iss) aceitos
+#   x-brad-seguranca: jwk|mtls  -> mtls liga header-cert-auth + vinculo cnf
+#   x-brad-jwe: true            -> jwe-decrypt antes da validacao
+#
+# ssl_verify: true explicito no header-cert-auth: o schema do Konnect grava false
+# por padrao e o DP 3.16 (tls_certificate_verify=on) rejeita a config INTEIRA.
+#
+# Condicionais: no yq 4.44 nao existe if/then/else, "select(falso) | {constante}"
+# ainda produz o objeto e with(select(...)) sobre um merge nao aplica. Por isso:
+# tabela indexada pelo modo, e "(... | select(...) | {usa .}) // {}" para a org.
+(.["x-brad-seguranca"] // "jwk") as $modo |
+(.["x-brad-organizacao"] // []) as $org |
+({"config": {
+    "scopes_required": (.["x-brad-scopes"] // []),
+    "issuers_allowed": (.["x-brad-emissores"] // [])
+  }}) as $comum |
+({"mtls": {"config": {"mtls_binding": "strict", "consumer_match_claim": "sub",
+                      "certificate_header_format": strenv(CERT_HEADER_FORMAT)}},
+  "jwk":  {"config": {"consumer_claim": "sub"}}} | .[$modo]) as $porModo |
+(($org | select(length > 0) | {"config": {"claims_required": {"org": .}}}) // {}) as $porOrg |
+($comum * $porModo * $porOrg) as $base |
+.["x-kong-plugin-bradesco-auth"] = $base |
+with(.paths[][] | select(tag == "!!map" and has("x-brad-scopes"));
+  .["x-kong-plugin-bradesco-auth"] = ($base * {"config": {"scopes_required": ($base.config.scopes_required + .["x-brad-scopes"])}})
+) |
+with(select($modo == "mtls");
+  .["x-kong-plugin-header-cert-auth"] = {"config": {
+    "certificate_header_name": "x-client-cert",
+    "certificate_header_format": strenv(CERT_HEADER_FORMAT),
+    "ca_certificates": [strenv(CA_ID)],
+    "consumer_by": ["username"],
+    "secure_source": true,
+    "ssl_verify": true}}
+) |
+with(select(.["x-brad-jwe"] == true);
+  .["x-kong-plugin-jwe-decrypt"] = {"config": {"key_sets": ["jwe-bradesco"], "strict": true}}
+)

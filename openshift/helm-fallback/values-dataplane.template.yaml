@@ -1,0 +1,83 @@
+# PLANO C: Data Plane via chart kong/kong (sem operator), para o caso de o
+# banco nao liberar instalacao de operator/CRDs (exige cluster-admin).
+#   helm upgrade --install kong-dp kong/kong -n bradesco-poc-kong \
+#     -f values-dataplane.yaml   (renderizado a partir deste template)
+image:
+  repository: __KONG_IMAGE_REPO__
+  tag: "__KONG_IMAGE_TAG__"
+  pullSecrets:
+    - registry-pull
+
+ingressController:
+  enabled: false
+  installCRDs: false
+
+# O init container clear-stale-pid roda "rm" na imagem do Kong; a variante
+# distroless nao tem rm nem shell. O luajit existe nas duas variantes (rhel e
+# distroless): apaga o nginx.pid que sobra no emptyDir quando o container
+# reinicia dentro do mesmo pod.
+deployment:
+  kong:
+    initContainers:
+      clearStalePid:
+        command:
+          - /usr/local/openresty/luajit/bin/luajit
+          - -e
+          - os.remove((os.getenv("KONG_PREFIX") or "/kong_prefix") .. "/pids/nginx.pid")
+
+admin:
+  enabled: false
+
+secretVolumes:
+  - konnect-client-tls
+
+env:
+  role: data_plane
+  database: "off"
+  cluster_mtls: pki
+  cluster_control_plane: __KONG_CLUSTER_CONTROL_PLANE__
+  cluster_server_name: __KONG_CLUSTER_SERVER_NAME__
+  cluster_telemetry_endpoint: __KONG_CLUSTER_TELEMETRY_ENDPOINT__
+  cluster_telemetry_server_name: __KONG_CLUSTER_TELEMETRY_SERVER_NAME__
+  cluster_cert: /etc/secrets/konnect-client-tls/tls.crt
+  cluster_cert_key: /etc/secrets/konnect-client-tls/tls.key
+  cluster_dp_labels: cluster:__CLUSTER_KEY__,ambiente:pre-poc
+  lua_ssl_trusted_certificate: system
+  konnect_mode: "on"
+  nginx_worker_processes: "__KONG_CPU__"
+  # ulimit -n soft=1024 no OpenShift: ver openshift/kong/20-dataplane.template.yaml
+  nginx_main_worker_rlimit_nofile: "65536"
+  nginx_events_worker_connections: "16384"
+  dedicated_config_processing: "on"
+  proxy_access_log: "__KONG_PROXY_ACCESS_LOG__"
+  analytics_enabled: "__KONG_ANALYTICS_ENABLED__"
+
+resources:
+  requests:
+    cpu: "__KONG_CPU__"
+    memory: __KONG_MEMORY__
+  limits:
+    cpu: "__KONG_CPU__"
+    memory: __KONG_MEMORY__
+
+proxy:
+  type: LoadBalancer
+
+status:
+  enabled: true
+
+# OpenShift (SCC restricted-v2) injeta um UID aleatorio: o chart fixa
+# runAsUser=1000 por padrao, o que e rejeitado. Remover o UID fixo.
+containerSecurityContext:
+  runAsUser: null
+  runAsGroup: null
+podSecurityContext: {}
+
+autoscaling:
+  enabled: true
+  minReplicas: __KONG_MIN_REPLICAS__
+  maxReplicas: __KONG_MAX_REPLICAS__
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1

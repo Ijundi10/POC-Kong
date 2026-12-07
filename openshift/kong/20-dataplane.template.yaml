@@ -1,0 +1,129 @@
+# Data Plane do Kong gerenciado pelo Kong Operator.
+#
+# Decisoes que importam para o teste de carga (ver docs/OPENSHIFT-OPERATOR.md
+# e a aba Premissas da planilha de sizing):
+#  - requests = limits (QoS Guaranteed): o throughput do Kong e limitado por
+#    CPU; com throttling do cgroup o numero do JMeter fica artificialmente
+#    baixo -- foi o caso "community = enterprise" que o Anderson citou.
+#  - nginx_worker_processes = vCPU do pod (nao "auto": auto enxerga os cores
+#    do NODE, nao o limit do container).
+#  - dedicated_config_processing: tira o processamento de config do caminho
+#    das requisicoes (recomendado acima de 1.000 entidades -- o PRD do banco
+#    tem ~45 mil).
+#  - topologySpread por zona: os DPs ficam nas 3 zonas do ARO.
+#  - Exposicao por Service LoadBalancer (Azure LB, L4) por padrao: evita o
+#    salto extra do router HAProxy do OpenShift no teste de throughput. A
+#    alternativa via Route passthrough esta em 30-route-passthrough.yaml.
+apiVersion: gateway-operator.konghq.com/v1beta1
+kind: DataPlane
+metadata:
+  name: kong-dp
+  namespace: bradesco-poc-kong
+spec:
+  extensions:
+    - kind: KonnectExtension
+      name: konnect-bradesco
+      group: konnect.konghq.com
+  network:
+    services:
+      ingress:
+        name: kong-proxy
+        type: LoadBalancer
+        ports:
+          - name: http
+            port: 80
+            targetPort: 8000
+          - name: https
+            port: 443
+            targetPort: 8443
+  resources:
+    podDisruptionBudget:
+      spec:
+        maxUnavailable: 1
+  deployment:
+    scaling:
+      horizontal:
+        minReplicas: __KONG_MIN_REPLICAS__
+        maxReplicas: __KONG_MAX_REPLICAS__
+        metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 60
+    podTemplateSpec:
+      metadata:
+        labels:
+          poc.vertigo.com.br/dataplane: kong-dp
+      spec:
+        imagePullSecrets:
+          - name: registry-pull
+        topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: topology.kubernetes.io/zone
+            whenUnsatisfiable: ScheduleAnyway
+            labelSelector:
+              matchLabels:
+                poc.vertigo.com.br/dataplane: kong-dp
+        # Rollout: fica o padrao do operator (RollingUpdate maxSurge 1 /
+        # maxUnavailable 0, preStop "kong quit", grace 30 s). Medido em 16/11
+        # com trafego de dentro da Azure: 0 falhas em ~9.150 requisicoes no
+        # upgrade 3.16.0.1 -> 3.16.0.2, com e sem "sleep 15" no preStop.
+        containers:
+          - name: proxy
+            image: __KONG_IMAGE__
+            resources:
+              requests:
+                cpu: "__KONG_CPU__"
+                memory: __KONG_MEMORY__
+              limits:
+                cpu: "__KONG_CPU__"
+                memory: __KONG_MEMORY__
+            env:
+              - name: KONG_NGINX_WORKER_PROCESSES
+                value: "__KONG_CPU__"
+              # OpenShift entrega ulimit -n soft=1024 (hard=524288) e o Kong
+              # usa o soft: worker_rlimit_nofile 1024 = ~1024 conexoes por
+              # worker. Sobe dentro do hard, sem mexer no cluster.
+              - name: KONG_NGINX_MAIN_WORKER_RLIMIT_NOFILE
+                value: "65536"
+              - name: KONG_NGINX_EVENTS_WORKER_CONNECTIONS
+                value: "16384"
+              - name: KONG_DEDICATED_CONFIG_PROCESSING
+                value: "on"
+              # Bundle do SO: valida o TLS do Azure Managed Redis (e do Redis
+              # do banco, se usar CA publica). As variaveis de conexao com o
+              # Konnect (cluster_*, konnect_mode) sao injetadas pelo operator
+              # a partir da KonnectExtension -- nao repetir aqui.
+              - name: KONG_LUA_SSL_TRUSTED_CERTIFICATE
+                value: system
+              - name: KONG_MEM_CACHE_SIZE
+                value: "__KONG_MEM_CACHE_SIZE__"
+              - name: KONG_LOG_LEVEL
+                value: notice
+              # access log do nginx (texto). Desligado no teste de carga; o
+              # log estruturado vem do plugin file-log (deck/kong.yaml).
+              - name: KONG_PROXY_ACCESS_LOG
+                value: "__KONG_PROXY_ACCESS_LOG__"
+              # keepalive com o backend: o backend mock fecha conexao ociosa
+              # em 65 s, acima dos 60 s do Kong (evita 502 por corrida).
+              - name: KONG_UPSTREAM_KEEPALIVE_POOL_SIZE
+                value: "1024"
+              - name: KONG_UPSTREAM_KEEPALIVE_MAX_REQUESTS
+                value: "100000"
+              - name: KONG_UPSTREAM_KEEPALIVE_IDLE_TIMEOUT
+                value: "60"
+              - name: KONG_NGINX_HTTP_KEEPALIVE_REQUESTS
+                value: "100000"
+              # Tracing: "off" no baseline; "request" + sampling para o
+              # cenario com OpenTelemetry (custo medido no JMeter).
+              - name: KONG_TRACING_INSTRUMENTATIONS
+                value: "__KONG_TRACING_INSTRUMENTATIONS__"
+              - name: KONG_TRACING_SAMPLING_RATE
+                value: "__KONG_TRACING_SAMPLING_RATE__"
+              # Telemetria por requisicao para o Konnect (3.16+). "off" = so a
+              # config sai do cluster (teste de residencia de dados); perde
+              # Konnect Analytics e Metering & Billing neste DP.
+              - name: KONG_ANALYTICS_ENABLED
+                value: "__KONG_ANALYTICS_ENABLED__"

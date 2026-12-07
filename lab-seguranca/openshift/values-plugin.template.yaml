@@ -1,0 +1,15 @@
+# Overlay do chart kong/kong (somado a openshift/helm-fallback/values-dataplane):
+# plugin customizado entregue por ConfigMap -- a imagem continua a aprovada no ACS.
+# O chart monta o ConfigMap em /opt/kong/plugins/bradesco-auth e poe o plugin
+# em KONG_PLUGINS. ConfigMap: lab-seguranca/aro.sh (oc create configmap).
+plugins:
+  configMaps:
+    - pluginName: bradesco-auth
+      name: kong-plugin-bradesco-auth
+
+env:
+  # Quem entrega a requisicao ao Kong e o router do OpenShift (pods na rede do
+  # cluster). O header-cert-auth (secure_source) so aceita o x-client-cert
+  # vindo destes IPs. A rede do cluster inteira e confiavel aqui: a
+  # NetworkPolicy (networkpolicy.yaml) restringe quem chega ao proxy.
+  trusted_ips: "__TRUSTED_IPS__"

@@ -1,0 +1,11 @@
+# Liga o Prometheus de "user workload" do OpenShift (necessario para o
+# PodMonitor do Kong). Se o ConfigMap ja existir com outras chaves, faca
+# merge manual em vez de aplicar por cima.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+    enableUserWorkload: true

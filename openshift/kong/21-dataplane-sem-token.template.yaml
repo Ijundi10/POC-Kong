@@ -1,0 +1,121 @@
+# ALTERNATIVA ao par 10-konnect + 20-dataplane: DataPlane gerenciado pelo
+# operator, mas SEM KonnectExtension e SEM nenhum token do Konnect no
+# cluster. A conexao hybrid e configurada direto por env + Secret do cert,
+# igual a um Deployment comum. O operator continua cuidando de rollout,
+# HPA, Service e PDB.
+#
+# Quando usar: se a seguranca do banco vetar credencial de API do Konnect
+# dentro do OpenShift. Custo: endpoints do CP ficam fixos no manifesto (vem
+# do Terraform) e nao ha status do Konnect refletido no CR.
+apiVersion: gateway-operator.konghq.com/v1beta1
+kind: DataPlane
+metadata:
+  name: kong-dp
+  namespace: bradesco-poc-kong
+spec:
+  network:
+    services:
+      ingress:
+        name: kong-proxy
+        type: LoadBalancer
+        ports:
+          - name: http
+            port: 80
+            targetPort: 8000
+          - name: https
+            port: 443
+            targetPort: 8443
+  deployment:
+    scaling:
+      horizontal:
+        minReplicas: __KONG_MIN_REPLICAS__
+        maxReplicas: __KONG_MAX_REPLICAS__
+        metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 60
+    podTemplateSpec:
+      metadata:
+        labels:
+          poc.vertigo.com.br/dataplane: kong-dp
+      spec:
+        imagePullSecrets:
+          - name: registry-pull
+        topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: topology.kubernetes.io/zone
+            whenUnsatisfiable: ScheduleAnyway
+            labelSelector:
+              matchLabels:
+                poc.vertigo.com.br/dataplane: kong-dp
+        volumes:
+          - name: cluster-cert
+            secret:
+              secretName: konnect-client-tls
+        containers:
+          - name: proxy
+            image: __KONG_IMAGE__
+            volumeMounts:
+              - name: cluster-cert
+                mountPath: /etc/kong/cluster
+                readOnly: true
+            resources:
+              requests:
+                cpu: "__KONG_CPU__"
+                memory: __KONG_MEMORY__
+              limits:
+                cpu: "__KONG_CPU__"
+                memory: __KONG_MEMORY__
+            env:
+              - name: KONG_ROLE
+                value: data_plane
+              - name: KONG_DATABASE
+                value: "off"
+              - name: KONG_CLUSTER_MTLS
+                value: pki
+              - name: KONG_CLUSTER_CONTROL_PLANE
+                value: __KONG_CLUSTER_CONTROL_PLANE__
+              - name: KONG_CLUSTER_SERVER_NAME
+                value: __KONG_CLUSTER_SERVER_NAME__
+              - name: KONG_CLUSTER_TELEMETRY_ENDPOINT
+                value: __KONG_CLUSTER_TELEMETRY_ENDPOINT__
+              - name: KONG_CLUSTER_TELEMETRY_SERVER_NAME
+                value: __KONG_CLUSTER_TELEMETRY_SERVER_NAME__
+              - name: KONG_CLUSTER_CERT
+                value: /etc/kong/cluster/tls.crt
+              - name: KONG_CLUSTER_CERT_KEY
+                value: /etc/kong/cluster/tls.key
+              - name: KONG_CLUSTER_DP_LABELS
+                value: cluster:__CLUSTER_KEY__,ambiente:pre-poc
+              - name: KONG_KONNECT_MODE
+                value: "on"
+              - name: KONG_LUA_SSL_TRUSTED_CERTIFICATE
+                value: system
+              - name: KONG_NGINX_WORKER_PROCESSES
+                value: "__KONG_CPU__"
+              # ulimit -n soft=1024 no OpenShift: ver 20-dataplane.template.yaml
+              - name: KONG_NGINX_MAIN_WORKER_RLIMIT_NOFILE
+                value: "65536"
+              - name: KONG_NGINX_EVENTS_WORKER_CONNECTIONS
+                value: "16384"
+              - name: KONG_DEDICATED_CONFIG_PROCESSING
+                value: "on"
+              - name: KONG_MEM_CACHE_SIZE
+                value: "__KONG_MEM_CACHE_SIZE__"
+              - name: KONG_PROXY_ACCESS_LOG
+                value: "__KONG_PROXY_ACCESS_LOG__"
+              - name: KONG_UPSTREAM_KEEPALIVE_POOL_SIZE
+                value: "1024"
+              - name: KONG_UPSTREAM_KEEPALIVE_MAX_REQUESTS
+                value: "100000"
+              - name: KONG_NGINX_HTTP_KEEPALIVE_REQUESTS
+                value: "100000"
+              - name: KONG_TRACING_INSTRUMENTATIONS
+                value: "__KONG_TRACING_INSTRUMENTATIONS__"
+              - name: KONG_TRACING_SAMPLING_RATE
+                value: "__KONG_TRACING_SAMPLING_RATE__"
+              - name: KONG_ANALYTICS_ENABLED
+                value: "__KONG_ANALYTICS_ENABLED__"

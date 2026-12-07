@@ -1,0 +1,22 @@
+# Entrada padrao do banco: Route do OpenShift (router do cluster) na frente
+# do proxy do Kong. Edge: o router termina o TLS com o certificado *.apps do
+# cluster e fala HTTP com o Kong (porta 8000). insecureEdgeTerminationPolicy
+# Allow deixa o HTTP aberto tambem (backend HTTP de um Application Gateway).
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: kong-proxy
+  namespace: bradesco-poc-kong
+  labels:
+    app.kubernetes.io/part-of: kong-pre-poc
+  annotations:
+    haproxy.router.openshift.io/timeout: 60s
+spec:
+  to:
+    kind: Service
+    name: __KONG_PROXY_SVC__
+  port:
+    targetPort: 8000
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Allow

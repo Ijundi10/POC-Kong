@@ -1,0 +1,29 @@
+# API no modelo JWK. As tags x-brad-* seguem o padrao do Axway e sao
+# convertidas para plugins do Kong por conversor/x-brad-para-kong.yq.
+openapi: 3.0.3
+info:
+  title: contas-jwk
+  version: 1.0.0
+servers:
+  - url: http://echo:8080
+x-brad-seguranca: jwk
+x-brad-emissores: [https://idp-a.lab.bradesco, https://idp-b.lab.bradesco]
+x-brad-organizacao: [bradesco-openapi]
+x-brad-scopes: [openapi.contas]          # escopo da API (exigido em todas as operacoes)
+paths:
+  /contas/{id}/saldo:
+    get:
+      operationId: consultar-saldo
+      x-brad-scopes: [contas.read]       # escopo do metodo/path
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ok }
+  /contas/{id}/limites:
+    put:
+      operationId: alterar-limite
+      x-brad-scopes: [contas.write]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ok }
